@@ -1,0 +1,373 @@
+# Hexapod Robot - STM32F401 Locomotion Controller
+
+## Project Overview
+This is an embedded Rust project for a hexapod robot locomotion controller. The system controls 18 servos (3 per leg × 6 legs) with closed-loop feedback, receives commands from a main computer for pathfinding, and handles low-level motion control.
+
+## Hardware Architecture
+
+### Main Controller
+- **MCU**: STM32F401CCU6 (Blackpill board)
+  - ARM Cortex-M4F @ 84MHz
+  - 256KB Flash, 64KB RAM
+  - Hardware FPU for efficient math operations
+  - USB support for debugging/communication
+
+### Servo Control System
+- **PWM Drivers**: 2× PCA9685 (16-channel, 12-bit PWM)
+  - I2C addresses: 0x40, 0x41
+  - Controls 18× 9g servos (9 servos per driver)
+  - Operating at 50Hz for servo control
+  
+- **Servo Configuration**: 
+  - 6 legs × 3 joints per leg = 18 servos total
+  - Each leg: coxa (hip rotation), femur (upper leg), tibia (lower leg)
+  - Servos have tapped potentiometer outputs for position feedback
+
+### Analog Feedback System
+- **ADC Chips**: 3× MCP3008 (8-channel 10-bit SPI ADCs)
+  - 6 servos per ADC chip (18 total)
+  - SPI interface with individual chip select lines
+  - 10-bit resolution (0-1023)
+  - Reads internal servo potentiometer voltage for position feedback
+
+### Motion Sensing
+- **IMU**: GY-80 (10-DOF module)
+  - ADXL345: 3-axis accelerometer (±16g)
+  - L3G4200D: 3-axis gyroscope (±2000°/s)
+  - HMC5883L: 3-axis magnetometer (±8 gauss)
+  - BMP085: Barometric pressure/altitude sensor
+  - I2C interface (multiple addresses)
+  - Complementary filter for sensor fusion
+  - Provides orientation (quaternion + Euler angles) for balance
+  - Tilt-compensated compass heading
+  - Gravity-compensated linear acceleration
+  - Altitude measurement for terrain adaptation
+  - Used for motion control stability
+
+### Communication
+- **Host Interface**: UART or USB connection to main computer
+  - **Binary Protocol**: Efficient fixed-size packets with CRC8 error detection
+  - Packet format: [START:0xAA][CMD_ID][PAYLOAD][CRC8]
+  - 57% bandwidth reduction vs text protocol (9 bytes vs 21 bytes per move command)
+  - 20x faster parsing on STM32 (no float parsing, integer-only operations)
+  - Supports up to 200+ Hz control rate at 115200 baud
+  - Commands: Move (10B), SetGait (4B), Stop (3B), GetStatus (3B), Calibrate (3B)
+  - Status response: 17 bytes (battery, IMU, altitude, servo errors, temperature, flags)
+  - See docs/PROTOCOL.md for complete specification
+  - Receives high-level movement commands
+  - Sends status and telemetry back
+  - Main computer handles pathfinding/navigation
+  - This controller handles low-level locomotion
+
+## Software Architecture
+
+### Module Structure
+```
+src/
+├── main.rs       - Entry point, initialization, main loop
+├── lib.rs        - Module declarations
+├── servo.rs      - PCA9685 driver, servo control (18 servos, 2 drivers)
+├── feedback.rs   - MCP3008 SPI ADC driver, reading for servo feedback
+├── imu.rs        - GY-80 IMU driver (ADXL345, L3G4200D, HMC5883L, BMP085), 10-DOF data
+├── gait.rs       - Hexapod gait patterns, inverse kinematics
+└── comms.rs      - Binary communication protocol with CRC8, state machine parser
+```
+
+### Key Responsibilities
+1. **Servo Control**: Generate PWM signals via PCA9685 for precise servo positioning
+2. **Feedback Loop**: Read servo positions via MCP3008 SPI ADCs for closed-loop control
+3. **Gait Generation**: Implement tripod/wave/ripple gaits for stable walking
+4. **Inverse Kinematics**: Convert Cartesian leg positions to joint angles
+5. **IMU Integration**: Use orientation data for balance and terrain compensation
+6. **Command Processing**: Execute movement commands from main computer
+
+## Development Guidelines
+
+### Code Style
+- Use `#![no_std]` - this is bare-metal embedded
+- Prefer `embedded-hal` traits for hardware abstraction
+- Use `heapless` for collections (no dynamic allocation)
+- Keep timing-critical code in interrupts or tight loops
+- All measurements in SI units (meters, radians) internally, convert at boundaries
+- Use `f32` for calculations (STM32F4 has hardware FPU)
+
+### Safety & Error Handling
+- Always handle I2C/SPI errors gracefully
+- Implement watchdog timer for safety
+- Emergency stop should be immediate
+- Validate all incoming commands
+- Clamp all servo positions to safe ranges
+- Monitor battery voltage for brownout protection
+
+### Performance Considerations
+- Servo update at 50Hz (20ms period)
+- Feedback reading: ~20Hz per servo (SPI is fast, can read all 18 in <1ms)
+- IMU reading at 100-200Hz for good motion data
+- Main control loop at 50-100Hz
+- Communication protocol overhead: <0.01ms per packet (~400 CPU cycles)
+- Use DMA for SPI/I2C if possible to reduce CPU load
+- Binary protocol enables 200+ Hz control rate if needed
+
+### Testing Approach
+- Test each subsystem independently first:
+  1. LED blink (validate toolchain)
+  2. I2C communication (PCA9685 detection)
+  3. Single servo control
+  4. SPI communication and ADC reading from one MCP3008
+  5. IMU data acquisition
+  6. Full leg coordination
+  7. Gait patterns with one leg
+  8. Full hexapod motion
+- Use defmt for debugging (RTT logging)
+- Implement a serial console for runtime diagnostics
+
+### Current Status
+- ✅ Project structure created
+- ✅ Module interfaces defined
+- ✅ Binary communication protocol implemented (docs/PROTOCOL.md)
+- ✅ GY-80 IMU driver implemented with 10-DOF sensor fusion
+- ✅ MCP3008 feedback system architecture defined
+- Implementation needed for:
+  - PCA9685 register access and PWM generation
+  - MCP3008 SPI communication and ADC reading
+  - Servo closed-loop control with PID
+  - Gait state machine and kinematics
+  - Integration and main control loop
+  - Calibration routines
+
+## Build & Flash Workflow
+
+### Prerequisites (Already Installed)
+```bash
+# Rust target for Cortex-M4F
+rustup target add thumbv7em-none-eabihf
+
+# LLVM tools for binary conversion
+rustup component add llvm-tools-preview
+cargo install cargo-binutils
+
+# DFU utility for USB flashing
+sudo apt install dfu-util
+
+# Optional: probe-rs for debug probe support
+cargo install probe-rs-tools
+```
+
+### Standard Flash Workflow (DFU Mode)
+
+**This is the PRIMARY method for this project.**
+
+1. **AI Agent runs the build and flash command:**
+```bash
+cargo build --release && cargo objcopy --release -- -O binary hexapod.bin && dfu-util -a 0 -s 0x08000000:leave -D hexapod.bin
+```
+
+2. **User puts board in DFU mode when prompted:**
+   - Hold BOOT0 button
+   - Press and release RESET button
+   - Release BOOT0 button
+   - LED should be dim or off (board is in DFU mode)
+
+3. **Agent verifies DFU mode first:**
+```bash
+dfu-util -l  # Should show: Found DFU: [0483:df11] ... @Internal Flash /0x08000000/...
+```
+
+4. **If DFU device found, agent proceeds with flash command**
+
+5. **After flashing, board auto-resets and runs the new firmware**
+
+### Quick Flash Helper Script
+Use the provided `./flash.sh` script for interactive flashing:
+```bash
+./flash.sh
+# Select option 1 (DFU mode)
+# Follow prompts to put board in DFU mode
+```
+
+### Alternative Methods (if DFU not available)
+
+**Using probe-rs (requires ST-Link or similar debug probe):**
+```bash
+probe-rs run --chip STM32F401CCUx target/thumbv7em-none-eabihf/release/hexapod-stm32
+```
+
+**Using st-flash (requires ST-Link):**
+```bash
+st-flash write target/thumbv7em-none-eabihf/release/hexapod-stm32 0x8000000
+```
+
+### VSCode Integration
+Tasks are configured in `.vscode/tasks.json`:
+- `Ctrl+Shift+P` → "Tasks: Run Task" → "Build and Flash via probe-rs"
+- `Ctrl+Shift+P` → "Tasks: Run Task" → "Flash via DFU"
+
+### Build Commands
+```bash
+# Build release (optimized for size)
+cargo build --release
+
+# Check without building
+cargo check
+
+# Build and flash in one command (using cargo run)
+cargo run --release  # Only works with probe-rs configured
+
+# Convert to binary for DFU
+cargo objcopy --release -- -O binary hexapod.bin
+```
+
+### Debugging
+- RTT logging with defmt: `probe-rs run --chip STM32F401CCUx` (requires debug probe)
+- GDB debugging: `probe-rs gdb --chip STM32F401CCUx` (requires debug probe)
+- Serial console: Connect to USB CDC/ACM port (if implemented in firmware)
+- LED blink patterns for status indication
+
+### Expected Behavior After Flash
+- **LED blink test**: PC13 LED blinks at 1Hz (0.5s on, 0.5s off)
+- **Normal operation**: Application-specific behavior
+- **Error states**: Rapid blinking or LED stays on indicates panic/error
+
+### Verification Steps
+After flashing, verify:
+1. Board resets automatically (DFU leaves and runs firmware)
+2. Expected behavior occurs (LED blinking for test firmware)
+3. If no response, press RESET button manually
+4. Check USB device with `lsusb | grep 0483` to see if board is running
+
+## Pin Assignments (TO BE DEFINED)
+
+### I2C1 (PCA9685 and IMU)
+- PB6: SCL
+- PB7: SDA
+
+### SPI1 (MCP3008 ADCs)
+- PA5: SCK (shared clock)
+- PA6: MISO (shared data in)
+- PA7: MOSI (shared data out)
+- PA4: CS1 (MCP3008 #1, servos 0-5)
+- unassigned: CS2 (MCP3008 #2, servos 6-11)
+- unassigned: CS3 (MCP3008 #3, servos 12-17)
+
+### UART (Communication with main computer)
+- PA9: TX
+- PA10: RX
+
+### Status LED
+- PC13: Onboard LED (blink for heartbeat)
+
+## AI Assistant Guidelines
+
+When working on this project:
+1. **Always maintain `no_std` compatibility** - no standard library
+2. **Check register access carefully** - STM32 peripherals require exact timing
+3. **Consider hardware limitations**: 64KB RAM, no heap allocation
+4. **Embedded-HAL first**: Use traits when possible for portability
+5. **Safety critical**: This controls a physical robot - validate everything
+6. **Real-time constraints**: Servos need consistent 50Hz updates
+7. **Ask about hardware specifics** if unsure (exact IMU model, servo specs, etc.)
+8. **Preserve TODO comments** - they mark areas needing hardware-specific implementation
+9. **Test suggestions should be incremental** - embedded debugging is harder than desktop
+10. **Memory efficiency matters** - suggest optimization opportunities
+11. **Binary protocol**: All host communication uses efficient binary packets, not text
+12. **IMU is GY-80**: 10-DOF module with specific sensor implementations (see imu.rs)
+
+## Communication Protocol Details
+
+### Protocol Philosophy
+- **Bandwidth-efficient**: Binary encoding saves 57% vs text
+- **Fast parsing**: Integer-only operations, no float parsing on STM32
+- **Error detection**: CRC8 checksum on every packet
+- **Deterministic**: Fixed packet sizes for predictable processing
+- **Low overhead**: ~400 CPU cycles per packet vs ~8000 for text
+
+### Implementation Notes
+- **State machine**: Two-state parser (WaitingForStart, ReceivingPacket)
+- **Byte-by-byte**: Process in UART interrupt, no buffering needed
+- **CRC-8**: Polynomial 0x07, simple and fast
+- **Integer scaling**: Velocities as i16 (-1000 to +1000 for -1.0 to +1.0)
+- **Status packing**: All sensor data in 17 bytes with scaled integers
+
+### Python Host Side
+- Use `struct.pack()` and `struct.unpack()` for encoding/decoding
+- CRC8 function matches STM32 implementation
+- See hexapod_control.py for reference implementation
+
+### Extending the Protocol
+If adding new commands:
+1. Choose unused CMD_ID (0x06-0x7F available)
+2. Define fixed payload size
+3. Update `get_packet_length()` in comms.rs
+4. Add parser in `parse_packet()`
+5. Update Python side with matching encode/decode
+6. Document in docs/PROTOCOL.md
+
+
+
+### Flash Workflow for AI Assistants
+
+**When the user asks to flash/upload/test code:**
+
+1. **Build the firmware:**
+   ```bash
+   cargo build --release
+   ```
+
+2. **Convert to binary:**
+   ```bash
+   cargo objcopy --release -- -O binary hexapod.bin
+   ```
+
+3. **Check if board is in DFU mode:**
+   ```bash
+   dfu-util -l
+   ```
+
+4. **If NOT in DFU mode, instruct user:**
+   - Tell user: "Please put the board in DFU mode:"
+   - Explain: "Hold BOOT0, press and release RESET, release BOOT0"
+   - Wait for confirmation or run next step
+
+5. **Flash the firmware:**
+   ```bash
+   dfu-util -a 0 -s 0x08000000:leave -D hexapod.bin
+   ```
+
+6. **Verify expected behavior:**
+   - For blink test: "The LED should blink at 1Hz"
+   - For other firmware: State expected behavior
+
+```
+
+## Common Tasks
+
+### Adding a new sensor
+1. Add driver crate to Cargo.toml
+2. Create module in src/
+3. Initialize in main.rs
+4. Update pin assignments above
+
+### Calibration procedure
+1. Move servo to known positions
+2. Read ADC feedback
+3. Create lookup table or linear fit
+4. Store in non-volatile memory (flash)
+
+### Adding a new gait
+1. Define leg phase relationships in gait.rs
+2. Implement trajectory generation
+3. Test with slow motion first
+4. Tune for stability
+
+## References
+- [STM32F401 Reference Manual](https://www.st.com/resource/en/reference_manual/dm00096844.pdf)
+- [PCA9685 Datasheet](https://www.nxp.com/docs/en/data-sheet/PCA9685.pdf)
+- [MCP3008 Datasheet](https://ww1.microchip.com/downloads/en/DeviceDoc/21295d.pdf)
+- [ADXL345 Datasheet](https://www.analog.com/media/en/technical-documentation/data-sheets/ADXL345.pdf)
+- [L3G4200D Datasheet](https://www.st.com/resource/en/datasheet/l3g4200d.pdf)
+- [HMC5883L Datasheet](https://cdn-shop.adafruit.com/datasheets/HMC5883L_3-Axis_Digital_Compass_IC.pdf)
+- [BMP085 Datasheet](https://cdn-shop.adafruit.com/datasheets/BMP085_DataSheet_Rev.1.0_01July2008.pdf)
+- [Embedded Rust Book](https://rust-embedded.github.io/book/)
+- [STM32F4xx HAL Documentation](https://docs.rs/stm32f4xx-hal/)
+- [Communication Protocol Spec](docs/PROTOCOL.md) - Binary protocol details
+- [Protocol Efficiency Analysis](docs/PROTOCOL_EFFICIENCY.md) - Performance benchmarks

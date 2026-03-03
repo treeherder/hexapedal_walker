@@ -1,0 +1,28 @@
+.cargo/
+target/
+*.swp
+*.swo
+*~
+.DS_Store
+Cargo.lock
+
+# Python
+__pycache__/
+*.pyc
+*.pyo
+*.pyd
+.Python
+*.egg-info/
+dist/
+build/
+
+# Build artifacts
+*.bin
+*.hex
+*.elf
+
+# IDE
+.vscode/
+.idea/
+.clj-kondo/
+.lsp/

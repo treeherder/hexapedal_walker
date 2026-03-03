@@ -1,0 +1,49 @@
+[package]
+name = "hexapod-stm32"
+version = "0.1.0"
+edition = "2021"
+authors = ["Your Name <your.email@example.com>"]
+
+[dependencies]
+cortex-m = "0.7"
+cortex-m-rt = "0.7"
+embedded-hal = "1.0"
+panic-halt = "0.2"
+
+# STM32F4 HAL
+stm32f4xx-hal = { version = "0.21", features = ["stm32f401", "usb_fs"] }
+
+# For PCA9685 PWM driver
+pwm-pca9685 = "1.0"
+
+# For I2C and peripherals
+embedded-hal-bus = "0.2"
+
+# For defmt logging (optional but recommended)
+defmt = "0.3"
+defmt-rtt = "0.4"
+
+# For UART serial output
+nb = "1.0"
+
+# For USB CDC serial
+usb-device = "0.3"
+usbd-serial = "0.2"
+
+# For no_std collections
+heapless = "0.8"
+
+[dev-dependencies]
+defmt-test = "0.3"
+
+[profile.release]
+codegen-units = 1
+debug = true
+lto = true
+opt-level = "s"  # Optimize for size
+
+[profile.dev]
+codegen-units = 1
+debug = true
+lto = false
+opt-level = 1
