@@ -277,8 +277,6 @@ print(f"IMU Roll: {status['imu']['roll']:.2f} rad")
 ### Documentation
 
 - 📄 **Complete Specification**: See [docs/PROTOCOL.md](docs/PROTOCOL.md)
-- 📊 **Performance Analysis**: See [docs/PROTOCOL_EFFICIENCY.md](docs/PROTOCOL_EFFICIENCY.md)
-- 🧪 **Benchmark Script**: Run `python3 test_protocol_efficiency.py`
 
 ## 📚 Resources
 
